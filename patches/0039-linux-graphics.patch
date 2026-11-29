@@ -1,6 +1,6 @@
-From 47ad43ed653ef719f16ee2a11a0af2050cbdf16b Mon Sep 17 00:00:00 2001
+From 4eae7a5b18af8c511025b9ce9ddef7cf08ada8d5 Mon Sep 17 00:00:00 2001
 From: The browser Authors <noreply@browser.invalid>
-Date: Sun, 22 Nov 2026 13:09:41 -0500
+Date: Sun, 29 Nov 2026 11:26:27 -0500
 Subject: [PATCH 39/62] linux-graphics
 
 WebGL in a Linux build presenting Windows (see the user-agent commit)
@@ -36,20 +36,20 @@ Nothing changes on Windows or with --use-chromium-defaults.
 ---
  content/browser/gpu/gpu_process_host.cc       |   4 +
  .../renderer/renderer_blink_platform_impl.cc  |  23 ++
- gpu/command_buffer/service/BUILD.gn           |  15 ++
- .../service/d3d11_shader_translation.cc       | 249 ++++++++++++++++++
+ gpu/command_buffer/service/BUILD.gn           |  15 +
+ .../service/d3d11_shader_translation.cc       | 262 ++++++++++++++++++
  .../service/d3d11_shader_translation.h        |  40 +++
- .../service/gles2_cmd_decoder_passthrough.h   |  15 ++
+ .../service/gles2_cmd_decoder_passthrough.h   |  15 +
  .../gles2_cmd_decoder_passthrough_doers.cc    |  96 +++++++
  .../service/webgpu_decoder_impl.cc            |  34 ++-
  .../webgl/webgl2_rendering_context_base.cc    |  11 +
  .../webgl/webgl_rendering_context_base.cc     |  78 +++++-
  .../blink/renderer/modules/webgpu/gpu.cc      |  11 +
- .../renderer/modules/webgpu/gpu_adapter.cc    |  46 ++++
+ .../renderer/modules/webgpu/gpu_adapter.cc    |  46 +++
  third_party/blink/renderer/platform/BUILD.gn  |   8 +
- .../graphics/gpu/windows_gpu_profile.cc       | 242 +++++++++++++++++
- .../graphics/gpu/windows_gpu_profile.h        |  77 ++++++
- 15 files changed, 943 insertions(+), 6 deletions(-)
+ .../graphics/gpu/windows_gpu_profile.cc       | 242 ++++++++++++++++
+ .../graphics/gpu/windows_gpu_profile.h        |  77 +++++
+ 15 files changed, 956 insertions(+), 6 deletions(-)
  create mode 100644 gpu/command_buffer/service/d3d11_shader_translation.cc
  create mode 100644 gpu/command_buffer/service/d3d11_shader_translation.h
  create mode 100644 third_party/blink/renderer/platform/graphics/gpu/windows_gpu_profile.cc
@@ -153,10 +153,10 @@ index 33edf27467..84b2b7fb33 100644
        "shared_image/gl_ozone_image_representation.cc",
 diff --git a/gpu/command_buffer/service/d3d11_shader_translation.cc b/gpu/command_buffer/service/d3d11_shader_translation.cc
 new file mode 100644
-index 0000000000..5acb66d802
+index 0000000000..6f8c6a8bf3
 --- /dev/null
 +++ b/gpu/command_buffer/service/d3d11_shader_translation.cc
-@@ -0,0 +1,249 @@
+@@ -0,0 +1,262 @@
 +// Copyright 2026 The browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -366,7 +366,10 @@ index 0000000000..5acb66d802
 +  if (shader_type != GL_VERTEX_SHADER && shader_type != GL_FRAGMENT_SHADER) {
 +    return std::string();
 +  }
-+  const uint32_t extensions = extension_bits;
++  constexpr uint32_t kKnownExtensionsMask =
++      (uint32_t{1} << std::size(kShaderExtensions)) - 1;
++  constexpr size_t kMaxCachedCompilers = 64;
++  const uint32_t extensions = extension_bits & kKnownExtensionsMask;
 +  static base::NoDestructor<base::Lock> lock;
 +  static base::NoDestructor<
 +      std::map<std::tuple<uint32_t, bool, uint32_t>, ShHandle>>
@@ -376,7 +379,17 @@ index 0000000000..5acb66d802
 +  if (!initialized) {
 +    return std::string();
 +  }
-+  ShHandle& compiler = (*compilers)[{shader_type, webgl2, extensions}];
++  const auto key = std::make_tuple(shader_type, webgl2, extensions);
++  auto it = compilers->find(key);
++  if (it == compilers->end() && compilers->size() >= kMaxCachedCompilers) {
++    for (auto& [_, handle] : *compilers) {
++      if (handle) {
++        sh::Destruct(handle);
++      }
++    }
++    compilers->clear();
++  }
++  ShHandle& compiler = (*compilers)[key];
 +  if (!compiler) {
 +    ShBuiltInResources resources = Direct3D11Resources(webgl2);
 +    for (size_t i = 0; i < std::size(kShaderExtensions); ++i) {
@@ -1334,5 +1347,5 @@ index 0000000000..080b51029d
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_GRAPHICS_GPU_WINDOWS_GPU_PROFILE_H_
 -- 
-2.45.1.windows.1
+2.43.0
 

@@ -1,6 +1,6 @@
-From 71363f94801d5239038392b8d89b683ba521996b Mon Sep 17 00:00:00 2001
+From aec295a2fc64edc10660cd5286256e55ae2963e3 Mon Sep 17 00:00:00 2001
 From: The browser Authors <noreply@browser.invalid>
-Date: Sun, 22 Nov 2026 13:08:30 -0500
+Date: Sun, 29 Nov 2026 11:25:41 -0500
 Subject: [PATCH 24/62] software-playready
 
 Software-secure PlayReady (SL2000) through the OS Media Foundation CDM for
@@ -14,17 +14,17 @@ In a Linux build presenting Windows, PlayReady's probes are answered as Windows 
  chrome/common/media/cdm_registration.cc       |  13 +++
  components/cdm/common/BUILD.gn                |   3 +-
  components/cdm/renderer/BUILD.gn              |  12 ++
- .../cdm/renderer/key_system_support_update.cc |  84 ++++++++++----
+ .../cdm/renderer/key_system_support_update.cc |  89 +++++++++++----
  .../cdm/renderer/playready_key_system_info.cc |  58 +++++++---
  .../cdm/renderer/playready_key_system_info.h  |   7 ++
- content/browser/media/cdm_registry_impl.cc    | 107 ++++++++++++++++++
+ content/browser/media/cdm_registry_impl.cc    | 106 ++++++++++++++++++
  content/browser/media/cdm_registry_impl.h     |  21 ++++
- .../browser/media/key_system_support_impl.cc  |  25 ++++
+ .../browser/media/key_system_support_impl.cc  |  25 +++++
  .../browser/media/media_interface_proxy.cc    |  21 +++-
- .../media/media_permission_dispatcher.cc      |  36 ++++++
+ .../media/media_permission_dispatcher.cc      |  68 +++++++++++
  media/cdm/win/media_foundation_cdm_util.cc    |  13 ++-
  .../mojo/services/media_foundation_service.cc |  37 ++++--
- 13 files changed, 385 insertions(+), 52 deletions(-)
+ 13 files changed, 421 insertions(+), 52 deletions(-)
 
 diff --git a/chrome/common/media/cdm_registration.cc b/chrome/common/media/cdm_registration.cc
 index 60a79ace42..c36f818612 100644
@@ -86,7 +86,7 @@ index fbe2ec2264..228acb9674 100644
 +  }
  }
 diff --git a/components/cdm/renderer/key_system_support_update.cc b/components/cdm/renderer/key_system_support_update.cc
-index e7e33885e0..07253a5a2a 100644
+index e7e33885e0..e2ce68b695 100644
 --- a/components/cdm/renderer/key_system_support_update.cc
 +++ b/components/cdm/renderer/key_system_support_update.cc
 @@ -48,6 +48,13 @@
@@ -182,7 +182,7 @@ index e7e33885e0..07253a5a2a 100644
  }
  #endif  // BUILDFLAG(ENABLE_PLAYREADY)
  
-@@ -589,6 +619,20 @@ void OnKeySystemSupportUpdated(
+@@ -589,6 +619,25 @@ void OnKeySystemSupportUpdated(
  #endif  // BUILDFLAG(IS_ANDROID)
    }
  
@@ -190,10 +190,15 @@ index e7e33885e0..07253a5a2a 100644
 +  // browser: a Linux build presenting Windows (as
 +  // blink::PresentsWindowsPlatform(), which components/cdm cannot reach)
 +  // answers PlayReady's probes as Windows does: the recommendation key
-+  // system with hardware secure H.264 and AAC. No CDM stands behind it, so
-+  // createMediaKeys() fails as for any key system whose CDM is missing.
++  // system with hardware secure H.264 and AAC, only when persistent data is
++  // allowed (matching AddPlayReady() on Windows) and not while PlayReady's
++  // simulated Media Foundation probe is still pending. No CDM stands behind
++  // it, so createMediaKeys() fails as for any key system whose CDM is missing.
 +  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
-+          ::switches::kUseChromiumDefaults)) {
++          ::switches::kUseChromiumDefaults) &&
++      can_persist_data &&
++      !pending_key_systems.contains(
++          "com.microsoft.playready.recommendation")) {
 +    key_systems.emplace_back(new PlayReadyKeySystemInfo(
 +        media::EME_CODEC_NONE, {}, media::EME_CODEC_AVC1 | media::EME_CODEC_AAC,
 +        {media::EncryptionScheme::kCenc, media::EncryptionScheme::kCbcs}));
@@ -344,7 +349,7 @@ index 3cf3dba4fd..13242fdbda 100644
    const base::flat_set<media::EncryptionScheme> hw_secure_encryption_schemes_;
  };
 diff --git a/content/browser/media/cdm_registry_impl.cc b/content/browser/media/cdm_registry_impl.cc
-index 8025a8a0bd..9f6415b036 100644
+index 8025a8a0bd..0a0474c599 100644
 --- a/content/browser/media/cdm_registry_impl.cc
 +++ b/content/browser/media/cdm_registry_impl.cc
 @@ -13,10 +13,17 @@
@@ -365,19 +370,18 @@ index 8025a8a0bd..9f6415b036 100644
  #include "content/public/common/cdm_info.h"
  #include "content/public/common/content_client.h"
  #include "content/public/common/content_switches.h"
-@@ -354,6 +361,37 @@ std::unique_ptr<CdmInfo> CdmRegistryImpl::GetCdmInfo(
+@@ -354,6 +361,36 @@ std::unique_ptr<CdmInfo> CdmRegistryImpl::GetCdmInfo(
    return nullptr;
  }
  
 +#if BUILDFLAG(IS_LINUX)
 +namespace {
 +
-+// browser: Windows Chrome answers the first EME call of a browser session
-+// only after the Media Foundation CDMs report their hardware secure
-+// capability (stock Chrome 156 on Windows 11: 1.7 s; every later call is
-+// immediate). A Linux build presenting Windows has no such CDM to ask and
-+// would answer in a millisecond, which a page can time, so it waits as
-+// long.
++// browser: in Chromium 158 on Windows, ClearKey and Widevine answer at once
++// while PlayReady is reported as kPending until the Media Foundation service
++// reports its hardware secure capability (1.5 to 2.3 s; later calls are
++// immediate). A Linux build presenting Windows simulates that pending
++// PlayReady window without holding back ClearKey or Widevine.
 +bool WaitsAsWindowsProbes() {
 +  static const bool waits = !base::CommandLine::ForCurrentProcess()->HasSwitch(
 +      ::switches::kUseChromiumDefaults);
@@ -392,23 +396,24 @@ index 8025a8a0bd..9f6415b036 100644
 +
 +void CdmRegistryImpl::OnWindowsProbeTimeElapsed() {
 +  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-+  // A wait that something else has ended already was answered then.
 +  if (!waiting_as_windows_probes_) {
 +    return;
 +  }
-+  AttemptToFinalizeKeySystemCapabilities();
++  waiting_as_windows_probes_ = false;
++  UpdateAndNotifyKeySystemCapabilities();
 +}
 +#endif  // BUILDFLAG(IS_LINUX)
 +
  base::CallbackListSubscription CdmRegistryImpl::ObserveKeySystemCapabilities(
      bool allow_hw_secure_capability_check,
      KeySystemCapabilitiesUpdateCB cb) {
-@@ -367,10 +405,29 @@ base::CallbackListSubscription CdmRegistryImpl::ObserveKeySystemCapabilities(
+@@ -367,6 +404,18 @@ base::CallbackListSubscription CdmRegistryImpl::ObserveKeySystemCapabilities(
    // are kept, and their results are broadcast when they complete.
    if (allow_hw_secure_capability_check && !allow_hw_secure_capability_check_) {
      allow_hw_secure_capability_check_ = true;
 +#if BUILDFLAG(IS_LINUX)
-+    // Where Windows starts its Media Foundation queries.
++    // Where Windows starts its Media Foundation queries: keep only PlayReady
++    // pending while finalizing and broadcasting ClearKey and Widevine at once.
 +    if (WaitsAsWindowsProbes()) {
 +      waiting_as_windows_probes_ = true;
 +      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
@@ -416,35 +421,12 @@ index 8025a8a0bd..9f6415b036 100644
 +          base::BindOnce(&CdmRegistryImpl::OnWindowsProbeTimeElapsed,
 +                         weak_ptr_factory_.GetWeakPtr()),
 +          WindowsProbeTime());
-+      return subscription;
 +    }
 +#endif
      AttemptToFinalizeKeySystemCapabilities();
      return subscription;
    }
- 
-+#if BUILDFLAG(IS_LINUX)
-+  if (waiting_as_windows_probes_) {
-+    // Notified with the others once the wait is over.
-+    return subscription;
-+  }
-+#endif
-+
-   if (key_system_capabilities_.has_value()) {
-     cb.Run(key_system_capabilities_.value());
-     return subscription;
-@@ -486,6 +543,10 @@ media::CdmCapabilityOrStatus CdmRegistryImpl::GetCapabilityOrStatus(
- void CdmRegistryImpl::AttemptToFinalizeKeySystemCapabilities() {
-   DVLOG(2) << __func__;
-   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-+#if BUILDFLAG(IS_LINUX)
-+  // Finalizing for any reason ends the wait.
-+  waiting_as_windows_probes_ = false;
-+#endif
- 
-   // Reset cached `key_system_capabilities_` to avoid notifying new observers
-   // with the old capabilities and then update them again with new ones.
-@@ -570,6 +631,41 @@ void CdmRegistryImpl::AttemptToFinalizeKeySystemCapability(
+@@ -570,6 +619,41 @@ void CdmRegistryImpl::AttemptToFinalizeKeySystemCapability(
            weak_ptr_factory_.GetWeakPtr(), key_system, robustness)));
  }
  
@@ -486,7 +468,7 @@ index 8025a8a0bd..9f6415b036 100644
  // TODO(xhwang): Find a way to register this as callbacks so we don't have to
  // hardcode platform-specific logic here.
  void CdmRegistryImpl::LazyInitializeCapability(
-@@ -595,6 +691,17 @@ void CdmRegistryImpl::LazyInitializeCapability(
+@@ -595,6 +679,17 @@ void CdmRegistryImpl::LazyInitializeCapability(
          key_system, cdm_info->type, cdm_info->path,
          /*is_hw_secure=*/true, std::move(cdm_capability_cb));
    } else {
@@ -504,6 +486,24 @@ index 8025a8a0bd..9f6415b036 100644
      // kSoftwareSecure should have been determined from the manifest.
      std::move(cdm_capability_cb)
          .Run(base::unexpected(media::CdmCapabilityQueryStatus::kUnknown));
+@@ -718,6 +813,17 @@ KeySystemCapabilities CdmRegistryImpl::GetKeySystemCapabilities() {
+     }
+   }
+ 
++#if BUILDFLAG(IS_LINUX)
++  // browser: report PlayReady as pending during the simulated Windows Media
++  // Foundation probe so renderers hold only PlayReady queries.
++  if (waiting_as_windows_probes_) {
++    key_system_capabilities["com.microsoft.playready.recommendation"] =
++        media::KeySystemCapability(
++            base::unexpected(media::CdmCapabilityQueryStatus::kUnknown),
++            base::unexpected(media::CdmCapabilityQueryStatus::kPending));
++  }
++#endif
++
+   return key_system_capabilities;
+ }
+ 
 diff --git a/content/browser/media/cdm_registry_impl.h b/content/browser/media/cdm_registry_impl.h
 index 927e5cee87..d76c092427 100644
 --- a/content/browser/media/cdm_registry_impl.h
@@ -634,7 +634,7 @@ index 985e260a0b..651a890980 100644
  #endif  // BUILDFLAG(IS_WIN)
  
 diff --git a/content/renderer/media/media_permission_dispatcher.cc b/content/renderer/media/media_permission_dispatcher.cc
-index 46933bbd5b..623e40f503 100644
+index 46933bbd5b..f873bf2d86 100644
 --- a/content/renderer/media/media_permission_dispatcher.cc
 +++ b/content/renderer/media/media_permission_dispatcher.cc
 @@ -11,12 +11,17 @@
@@ -677,14 +677,30 @@ index 46933bbd5b..623e40f503 100644
  }  // namespace
  
  namespace content {
-@@ -84,6 +104,14 @@ void MediaPermissionDispatcher::HasPermission(
+@@ -84,6 +104,30 @@ void MediaPermissionDispatcher::HasPermission(
  
    DCHECK(task_runner_->RunsTasksInCurrentSequence());
  
 +#if BUILDFLAG(IS_LINUX)
 +  if (GrantsProtectedMediaIdentifierAsWindows(type)) {
++    uint32_t request_id = RegisterCallback(std::move(permission_status_cb));
 +    task_runner_->PostTask(
-+        FROM_HERE, base::BindOnce(std::move(permission_status_cb), true));
++        FROM_HERE,
++        base::BindOnce(
++            [](base::WeakPtr<MediaPermissionDispatcher> self,
++               uint32_t request_id) {
++              if (!self) {
++                return;
++              }
++              auto iter = self->requests_.find(request_id);
++              if (iter == self->requests_.end()) {
++                return;
++              }
++              PermissionStatusCB cb = std::move(iter->second);
++              self->requests_.erase(iter);
++              std::move(cb).Run(true);
++            },
++            weak_ptr_, request_id));
 +    return;
 +  }
 +#endif  // BUILDFLAG(IS_LINUX)
@@ -692,14 +708,30 @@ index 46933bbd5b..623e40f503 100644
    uint32_t request_id = RegisterCallback(std::move(permission_status_cb));
    DVLOG(2) << __func__ << ": request ID " << request_id;
  
-@@ -107,6 +135,14 @@ void MediaPermissionDispatcher::RequestPermission(
+@@ -107,6 +151,30 @@ void MediaPermissionDispatcher::RequestPermission(
  
    DCHECK(task_runner_->RunsTasksInCurrentSequence());
  
 +#if BUILDFLAG(IS_LINUX)
 +  if (GrantsProtectedMediaIdentifierAsWindows(type)) {
++    uint32_t request_id = RegisterCallback(std::move(permission_status_cb));
 +    task_runner_->PostTask(
-+        FROM_HERE, base::BindOnce(std::move(permission_status_cb), true));
++        FROM_HERE,
++        base::BindOnce(
++            [](base::WeakPtr<MediaPermissionDispatcher> self,
++               uint32_t request_id) {
++              if (!self) {
++                return;
++              }
++              auto iter = self->requests_.find(request_id);
++              if (iter == self->requests_.end()) {
++                return;
++              }
++              PermissionStatusCB cb = std::move(iter->second);
++              self->requests_.erase(iter);
++              std::move(cb).Run(true);
++            },
++            weak_ptr_, request_id));
 +    return;
 +  }
 +#endif  // BUILDFLAG(IS_LINUX)
@@ -816,5 +848,5 @@ index 40323c5dee..5fc9f56869 100644
                                                     hw_cdm_capability_or_status);
    if (!key_system_capability.sw_cdm_capability_or_status.has_value() &&
 -- 
-2.45.1.windows.1
+2.43.0
 

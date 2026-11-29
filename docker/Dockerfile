@@ -9,17 +9,17 @@
 # The browser is a release's Linux tarball: the build downloads it from the
 # Releases page and checks its SHA-256 before unpacking; no file of it is
 # changed (only write permission for others is taken off its folders). The
-# defaults are release 2.0.0; the workflow passes the release it builds.
+# defaults are release 2.1.0; the workflow passes the release it builds.
 
 ARG UBUNTU_VERSION=24.04
 
 # ---- 1. fetch and verify the release ---------------------------------------
 FROM ubuntu:${UBUNTU_VERSION} AS fetch
 
-ARG CHROMAPHORE_VERSION=2.0.0
-ARG CHROMIUM_VERSION=156.0.8078.47
+ARG CHROMAPHORE_VERSION=2.1.0
+ARG CHROMIUM_VERSION=158.0.8127.36
 ARG CHROMAPHORE_URL=https://github.com/nodriver-project/Chromaphore-Browser/releases/download/v${CHROMAPHORE_VERSION}/Chromaphore-${CHROMAPHORE_VERSION}-chromium${CHROMIUM_VERSION}-linux-x64.tar.xz
-ARG CHROMAPHORE_SHA256=ed2d01a83850f4740b24b12b744c8bc912f0b22f2e61d70449f288726503d68d
+ARG CHROMAPHORE_SHA256=7f49ed089d29cf73cd8aa59426935abbe8c4b5b37ef5e9099f53f6f23cc7ce8a
 
 # The release is built for x64 only. On another machine, build and run with
 # --platform linux/amd64 (emulated, and slow).

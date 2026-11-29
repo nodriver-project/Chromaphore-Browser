@@ -1,6 +1,6 @@
-From 9ce46e31eee093cf2327ed42d4012892baea34b4 Mon Sep 17 00:00:00 2001
+From 2a93296df3c64f7364f9a11f571099fa932fe4b8 Mon Sep 17 00:00:00 2001
 From: The browser Authors <noreply@browser.invalid>
-Date: Sun, 22 Nov 2026 13:09:35 -0500
+Date: Sun, 29 Nov 2026 11:26:24 -0500
 Subject: [PATCH 38/62] linux-fonts
 
 A Linux build presenting Windows (see the user-agent commit) builds Chrome's
@@ -52,25 +52,25 @@ steps. Linux draws text with Skia's Fontations port, which a patch to
 third_party/skia (fontations-natural-mode, skia/ in the export) teaches the
 mode; the first FontCache of each process switches it on.
 ---
- chrome/browser/ui/prefs/prefs_tab_helper.cc   |  97 +++++++++++
+ chrome/browser/ui/prefs/prefs_tab_helper.cc   | 103 ++++++++++++
  .../renderer_host/render_view_host_impl.cc    |   8 +
  skia/ext/legacy_display_globals.cc            |  15 ++
  third_party/blink/renderer/platform/BUILD.gn  |  12 ++
  .../renderer/platform/fonts/font_cache.cc     |  28 +++-
  .../renderer/platform/fonts/font_metrics.cc   |  17 ++
  .../platform/fonts/linux/font_cache_linux.cc  |  38 +++++
- .../fonts/linux/windows_gdi_advances.cc       | 151 ++++++++++++++++++
+ .../fonts/linux/windows_gdi_advances.cc       | 157 ++++++++++++++++++
  .../fonts/linux/windows_gdi_advances.h        |  30 ++++
  .../fonts/linux/windows_vertical_metrics.cc   |  66 ++++++++
  .../fonts/linux/windows_vertical_metrics.h    |  31 ++++
- .../platform/fonts/shaping/harfbuzz_face.cc   |  36 ++++-
+ .../platform/fonts/shaping/harfbuzz_face.cc   |  37 ++++-
  .../fonts/shaping/harfbuzz_font_data.h        |  26 +++
  .../platform/fonts/simple_font_data.cc        |  76 +++++++++
- .../platform/fonts/skia/font_cache_skia.cc    | 101 ++++++++++++
+ .../platform/fonts/skia/font_cache_skia.cc    | 101 +++++++++++
  ui/gfx/BUILD.gn                               |   6 +
  ui/gfx/linux/fontconfig_font_files.h          |  30 ++++
- ui/gfx/linux/fontconfig_util.cc               | 141 ++++++++++++++++
- 18 files changed, 906 insertions(+), 3 deletions(-)
+ ui/gfx/linux/fontconfig_util.cc               | 153 +++++++++++++++++
+ 18 files changed, 931 insertions(+), 3 deletions(-)
  create mode 100644 third_party/blink/renderer/platform/fonts/linux/windows_gdi_advances.cc
  create mode 100644 third_party/blink/renderer/platform/fonts/linux/windows_gdi_advances.h
  create mode 100644 third_party/blink/renderer/platform/fonts/linux/windows_vertical_metrics.cc
@@ -78,7 +78,7 @@ mode; the first FontCache of each process switches it on.
  create mode 100644 ui/gfx/linux/fontconfig_font_files.h
 
 diff --git a/chrome/browser/ui/prefs/prefs_tab_helper.cc b/chrome/browser/ui/prefs/prefs_tab_helper.cc
-index 2b807aed45..d2c5a5ae7c 100644
+index 2b807aed45..834c9e6448 100644
 --- a/chrome/browser/ui/prefs/prefs_tab_helper.cc
 +++ b/chrome/browser/ui/prefs/prefs_tab_helper.cc
 @@ -44,6 +44,7 @@
@@ -89,7 +89,7 @@ index 2b807aed45..d2c5a5ae7c 100644
  #include "third_party/blink/public/common/web_preferences/web_preferences.h"
  #include "third_party/icu/source/common/unicode/uchar.h"
  #include "third_party/icu/source/common/unicode/uscript.h"
-@@ -332,6 +333,89 @@ Profile* GetProfileForPrefs(WebContents* contents) {
+@@ -332,6 +333,95 @@ Profile* GetProfileForPrefs(WebContents* contents) {
  #endif
  }
  
@@ -143,6 +143,12 @@ index 2b807aed45..d2c5a5ae7c 100644
 +    {"webkit.webprefs.fonts.cursive.Hant", "DFKai-SB"},
 +    {"webkit.webprefs.fonts.fixed.Arab", "Courier New"},
 +    {prefs::kWebKitSansSerifFontFamilyArabic, "Segoe UI"},
++    {prefs::kWebKitStandardFontFamilyArabicNastaliq,
++     ",Noto Nastaliq Urdu,Aldhabi,Urdu Typesetting,Segoe UI"},
++    {prefs::kWebKitSerifFontFamilyArabicNastaliq,
++     ",Noto Nastaliq Urdu,Aldhabi,Urdu Typesetting,Segoe UI"},
++    {prefs::kWebKitSansSerifFontFamilyArabicNastaliq,
++     ",Noto Nastaliq Urdu,Aldhabi,Urdu Typesetting,Segoe UI"},
 +    {"webkit.webprefs.fonts.standard.Cyrl", "Times New Roman"},
 +    {"webkit.webprefs.fonts.fixed.Cyrl", "Courier New"},
 +    {"webkit.webprefs.fonts.serif.Cyrl", "Times New Roman"},
@@ -179,7 +185,7 @@ index 2b807aed45..d2c5a5ae7c 100644
  }  // namespace
  
  PrefsTabHelper::PrefsTabHelper(WebContents* contents)
-@@ -438,7 +522,20 @@ void PrefsTabHelper::RegisterProfilePrefs(
+@@ -438,7 +528,20 @@ void PrefsTabHelper::RegisterProfilePrefs(
    // Register font prefs that have defaults.
    std::set<std::string> fonts_with_defaults;
    UScriptCode browser_script = GetScriptOfBrowserLocale(locale);
@@ -428,10 +434,10 @@ index f95d267dfd..bf54aa1c9e 100644
      // with the FAMILY emoji in the hope to find a suitable emoji font.
 diff --git a/third_party/blink/renderer/platform/fonts/linux/windows_gdi_advances.cc b/third_party/blink/renderer/platform/fonts/linux/windows_gdi_advances.cc
 new file mode 100644
-index 0000000000..e8cedefeee
+index 0000000000..172613ced2
 --- /dev/null
 +++ b/third_party/blink/renderer/platform/fonts/linux/windows_gdi_advances.cc
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,157 @@
 +// Copyright 2026 The browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -439,8 +445,10 @@ index 0000000000..e8cedefeee
 +#include "third_party/blink/renderer/platform/fonts/linux/windows_gdi_advances.h"
 +
 +#include <array>
++#include <cmath>
 +#include <cstddef>
 +#include <cstdint>
++#include <limits>
 +
 +#include "third_party/blink/public/common/user_agent/presents_windows_platform.h"
 +#include "third_party/skia/include/core/SkFont.h"
@@ -566,6 +574,10 @@ index 0000000000..e8cedefeee
 +    return 1.0f;
 +  }
 +  const float size = font.getSize();
++  if (!std::isfinite(size) || size <= 0.0f ||
++      size >= static_cast<float>(std::numeric_limits<int>::max() / 64)) {
++    return 1.0f;
++  }
 +  // As SkScalarToFDot6: truncated to 26.6.
 +  const float truncated = static_cast<float>(static_cast<int>(size * 64)) / 64;
 +  return truncated > 0 && truncated != size ? size / truncated : 1.0f;
@@ -729,10 +741,18 @@ index 0000000000..b59483aebf
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_FONTS_LINUX_WINDOWS_VERTICAL_METRICS_H_
 diff --git a/third_party/blink/renderer/platform/fonts/shaping/harfbuzz_face.cc b/third_party/blink/renderer/platform/fonts/shaping/harfbuzz_face.cc
-index 4369c81dff..912aefd16f 100644
+index 4369c81dff..07489eb7d9 100644
 --- a/third_party/blink/renderer/platform/fonts/shaping/harfbuzz_face.cc
 +++ b/third_party/blink/renderer/platform/fonts/shaping/harfbuzz_face.cc
-@@ -303,6 +303,18 @@ static unsigned int HarfBuzzGetNominalGlyphs(
+@@ -41,6 +41,7 @@
+ #include "base/containers/span.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/numerics/safe_conversions.h"
+ #include "build/build_config.h"
+ #include "third_party/blink/renderer/platform/fonts/font_cache.h"
+ #include "third_party/blink/renderer/platform/fonts/font_global_context.h"
+@@ -303,6 +304,18 @@ static unsigned int HarfBuzzGetNominalGlyphs(
    return done;
  }
  
@@ -751,7 +771,7 @@ index 4369c81dff..912aefd16f 100644
  static hb_position_t HarfBuzzGetGlyphHorizontalAdvance(hb_font_t* hb_font,
                                                         void* font_data,
                                                         hb_codepoint_t glyph,
-@@ -311,8 +323,15 @@ static hb_position_t HarfBuzzGetGlyphHorizontalAdvance(hb_font_t* hb_font,
+@@ -311,8 +324,15 @@ static hb_position_t HarfBuzzGetGlyphHorizontalAdvance(hb_font_t* hb_font,
        reinterpret_cast<HarfBuzzFontData*>(font_data);
    hb_position_t advance = 0;
    SkFontGetGlyphWidthForHarfBuzz(hb_font_data->EnsureStrikeRef(),
@@ -762,13 +782,13 @@ index 4369c81dff..912aefd16f 100644
 +  // browser: at the exact size, as DirectWrite's (windows_gdi_advances.h).
 +  const float exact = ExactAdvanceScale(hb_font_data->font_);
 +  if (exact != 1.0f) {
-+    advance = static_cast<hb_position_t>(lroundf(advance * exact));
++    advance = base::ClampRound<hb_position_t>(advance * exact);
 +  }
 +#endif
    return advance;
  }
  
-@@ -330,8 +349,21 @@ static void HarfBuzzGetGlyphHorizontalAdvances(
+@@ -330,8 +350,21 @@ static void HarfBuzzGetGlyphHorizontalAdvances(
    CHECK_EQ(glyph_stride % 4, 0u);
    CHECK_EQ(advance_stride % 4, 0u);
    SkFontGetGlyphWidthForHarfBuzz(
@@ -781,7 +801,7 @@ index 4369c81dff..912aefd16f 100644
 +  if (exact != 1.0f) {
 +    hb_position_t* advance = first_advance;
 +    for (unsigned i = 0; i < count; ++i) {
-+      *advance = static_cast<hb_position_t>(lroundf(*advance * exact));
++      *advance = base::ClampRound<hb_position_t>(*advance * exact);
 +      // SAFETY: HarfBuzz sizes the advance buffer for `count` entries at
 +      // this stride, as for SkFontGetGlyphWidthForHarfBuzz above.
 +      UNSAFE_BUFFERS(advance += advance_stride / 4);
@@ -1168,7 +1188,7 @@ index 0000000000..cb1f6d4090
 +
 +#endif  // UI_GFX_LINUX_FONTCONFIG_FONT_FILES_H_
 diff --git a/ui/gfx/linux/fontconfig_util.cc b/ui/gfx/linux/fontconfig_util.cc
-index 3397bafba1..3d466bfbad 100644
+index 3397bafba1..8e42b4e31a 100644
 --- a/ui/gfx/linux/fontconfig_util.cc
 +++ b/ui/gfx/linux/fontconfig_util.cc
 @@ -13,9 +13,21 @@
@@ -1330,7 +1350,26 @@ index 3397bafba1..3d466bfbad 100644
      // Increment the reference counter to avoid the config to be deleted while
      // being used (see http://crbug.com/1004254).
      fc_config_ = FcConfigGetCurrent();
-@@ -222,6 +357,12 @@ void InitializeGlobalFontConfigAsync() {
+@@ -211,6 +346,18 @@ bool GetFontConfigPropertyAsBool(FcPattern* pattern, const char* property) {
+ 
+ void InitializeGlobalFontConfigAsync() {
+   CHECK(base::FeatureList::IsEnabled(features::kAsyncFontconfigInitialization));
++#if BUILDFLAG(IS_LINUX)
++  // browser: CreateWindowsFontConfig() swaps Fontconfig's current config
++  // inside GlobalFontConfig's constructor; initialize synchronously in the
++  // browser process when presenting Windows so earlier lookups cannot race and
++  // observe the host's fonts.
++  const base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
++  if (!cmd->HasSwitch(::switches::kUseChromiumDefaults) &&
++      !cmd->HasSwitch("type")) {
++    GlobalFontConfig::GetInstance();
++    return;
++  }
++#endif
+   if (base::ThreadPoolInstance::Get()) {
+     base::ThreadPool::PostTask(
+         FROM_HERE,
+@@ -222,6 +369,12 @@ void InitializeGlobalFontConfigAsync() {
    }
  }
  
@@ -1344,5 +1383,5 @@ index 3397bafba1..3d466bfbad 100644
    return GlobalFontConfig::GetInstance()->Get();
  }
 -- 
-2.45.1.windows.1
+2.43.0
 
